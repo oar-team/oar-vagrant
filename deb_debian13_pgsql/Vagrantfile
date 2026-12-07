@@ -11,7 +11,7 @@ NETWORK_MASK_CIDR = IPAddr.new('255.255.255.255').mask(NETWORK_MASK).to_s
 NETWORK_SERVER_IP = ENV["OARVAGRANT_NETWORK_SERVER_IP"] || "#{NETWORK_PREFIX}.3"
 NETWORK_FRONTEND_IP = ENV["OARVAGRANT_NETWORK_SERVER_IP"] || "#{NETWORK_PREFIX}.4"
 NETWORK_BRIDGE = ENV["OARVAGRANT_NETWORK_BRIDGE"]
-BOX = ENV["OARVAGRANT_BOX"] || "debian/testing64"
+BOX = ENV["OARVAGRANT_BOX"] || "debian/trixie64"
 
 # NODES_COUNT set the number of nodes of your cluster.
 # Change the value there or set the OARVAGRANT_NODES_COUNT environment variable in the calling shell
@@ -32,6 +32,25 @@ DEBIAN_EXTRA_DISTRIB = ENV["DEBIAN_EXTRA_DISTRIB"]
 #  CUSTOM_PATH = File.join(File.dirname(__FILE__), "..", "misc", "vagrant-use-linked-clones")
 #  ENV["PATH"] = "#{File.absolute_path(CUSTOM_PATH)}:#{ENV["PATH"]}"
 #end
+
+# provision.sh is not parallel safe: the frontend fetches files from the server
+# and the nodes mount /homenfs from the frontend. libvirt brings VMs up in parallel
+ENV["VAGRANT_NO_PARALLEL"] = "yes"
+
+# root ssh keys shared by all VMs. With libvirt the ssh/ synced folder is
+# one-way (rsync), so keys generated inside a VM never reach the other VMs:
+# generate them on the host before the first sync
+SSH_DIR = File.join(File.dirname(__FILE__), "ssh")
+unless File.exist?(File.join(SSH_DIR, "id_rsa"))
+  FileUtils.mkdir_p(SSH_DIR, mode: 0700)
+  system("ssh-keygen", "-q", "-t", "rsa", "-N", "", "-f", File.join(SSH_DIR, "id_rsa")) or abort("ssh-keygen failed")
+  FileUtils.cp(File.join(SSH_DIR, "id_rsa.pub"), File.join(SSH_DIR, "authorized_keys"))
+  File.write(File.join(SSH_DIR, "config"), "host *\n  StrictHostKeyChecking no\n")
+  # sshd and ssh reject group writable files
+  File.chmod(0700, SSH_DIR)
+  File.chmod(0600, File.join(SSH_DIR, "authorized_keys"))
+  File.chmod(0644, File.join(SSH_DIR, "config"))
+end
 
 unless NETWORK_BRIDGE.nil?
   puts <<EOS
@@ -81,6 +100,13 @@ Vagrant.configure(VAGRANTFILE_API_VERSION) do |config|
       m.ssh.forward_agent = true
       m.vm.provision :shell, path: "provision.sh", args: "nodes #{NETWORK_PREFIX} #{NETWORK_MASK} #{NETWORK_SERVER_IP} #{NETWORK_FRONTEND_IP} #{NETWORK_BRIDGE.nil? ? "no" : "yes"} #{NODES_COUNT} #{OAR_FTP_HOST} \"#{OAR_FTP_DISTRIB}\" \"#{DEBIAN_EXTRA_DISTRIB}\"", privileged: true
     end
+  end
+
+  # declared first so that a plain "vagrant up" picks libvirt: debian/trixie64
+  # is only published for libvirt
+  config.vm.provider "libvirt" do |v|
+    v.memory = VM_MEMORY
+    v.cpus = VM_CPU
   end
 
   config.vm.provider "virtualbox" do |v|
